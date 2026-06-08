@@ -1,0 +1,131 @@
+# ============================================
+# 期货与期权知识库系统 - Docker Compose
+# ============================================
+
+services:
+  # PostgreSQL数据库
+  postgres:
+    build:
+      context: .
+      dockerfile: docker/postgres.Dockerfile
+    container_name: futures-kb-postgres
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-futures_kb}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-futures_kb_password}
+      POSTGRES_DB: ${POSTGRES_DB:-futures_kb}
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./backend/init.sql:/docker-entrypoint-initdb.d/init.sql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-futures_kb}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - futures-kb-net
+
+  # Redis缓存
+  redis:
+    build:
+      context: .
+      dockerfile: docker/redis.Dockerfile
+    container_name: futures-kb-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - futures-kb-net
+
+  # MinIO对象存储
+  minio:
+    build:
+      context: .
+      dockerfile: docker/minio.Dockerfile
+    container_name: futures-kb-minio
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ACCESS_KEY:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_SECRET_KEY:-minioadmin}
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - minio_data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 30s
+      timeout: 20s
+      retries: 3
+    networks:
+      - futures-kb-net
+
+  # Backend API
+  backend:
+    build:
+      context: ./backend
+      dockerfile: ../docker/backend.Dockerfile
+    container_name: futures-kb-backend
+    env_file:
+      - .env
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+    volumes:
+      - ./backend:/app
+      - uploads_data:/data/uploads
+      - logs_data:/data/logs
+    environment:
+      - POSTGRES_HOST=postgres
+      - POSTGRES_PORT=5432
+      - POSTGRES_USER=${POSTGRES_USER:-futures_kb}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-futures_kb_password}
+      - POSTGRES_DB=${POSTGRES_DB:-futures_kb}
+      - REDIS_HOST=redis
+      - REDIS_PORT=6379
+      - MINIO_ENDPOINT=minio:9000
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    networks:
+      - futures-kb-net
+
+  # Nginx反向代理
+  nginx:
+    image: nginx:alpine
+    container_name: futures-kb-nginx
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./docker/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./docker/ssl:/etc/nginx/ssl:ro
+    depends_on:
+      - backend
+    networks:
+      - futures-kb-net
+
+volumes:
+  postgres_data:
+  redis_data:
+  minio_data:
+  uploads_data:
+  logs_data:
+
+networks:
+  futures-kb-net:
+    driver: bridge
